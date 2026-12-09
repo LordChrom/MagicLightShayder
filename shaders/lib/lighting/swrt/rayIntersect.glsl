@@ -12,7 +12,7 @@ float minDepthTillChange(vec3 value, vec3 differential){
     return min(min(value.x,value.y),value.z);
 }
 
-const float nudge = 0.0001220703125; //2^-13, should immediate better i think
+const float nudge = 0.0009765625; //2^-10
 
 
 vec4 swrt_hitpos = vec4(0); //a is depth
