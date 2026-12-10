@@ -22,11 +22,19 @@ ivec3 swrt_ivoxpos = ivec3(0);
 vec2 swrt_tc = vec2(0);
 uint swrt_tcAxis = 0u;
 
-bool aabbHit(vec3 center, vec3 size){
+float maxd;
+bool aabbHit(uint packedAABB){
+    vec3 center = unpack5bitVec3(packedAABB>>15);
+    vec3 size = unpack5bitVec3(packedAABB);
+
     vec3 offsetFromCenter = swrt_hitpos.xyz-vec3(swrt_ivoxpos)-center;
     vec3 depthsToIntersect = -size/abs(swrt_dir.xyz) - offsetFromCenter/swrt_dir.xyz;
 
-    float maxd = max(max(depthsToIntersect.x,depthsToIntersect.y),depthsToIntersect.z);
+    maxd = max(max(depthsToIntersect.x,depthsToIntersect.y),depthsToIntersect.z);
+
+    //shouldnt hit behind player lol
+    if(maxd+swrt_hitpos.a<0)
+        return false;
 
     vec3 intersectPos = (offsetFromCenter+swrt_dir.xyz*maxd)/size;
     float margin = 1.0001;
@@ -70,54 +78,46 @@ vec4 swrtTextureSample(){
 #endif
 
 
+//#define AABB_SORTING
 
+#ifdef AABB_SORTING
+//this ver only really matters for reflections
 bool rayHitsShapedBlock(){
-    uint shape = blockShape(swrt_voxel);
+    uvec4 AABBs = getShapeAabbs(blockShape(swrt_voxel));
 
-
-    uint subcat = shape&0xfu;
-    float subsize = float(subcat)*0.03125; //in half pixels
-
-    vec3 aabbC = vec3(0.5);
-    vec3 aabbS = vec3(0.5);
-    uint aabbCount = 1u;
-
-    if(shape==0u){
-        aabbCount=0u;
-    }else if(shape==1u){
-    }else if(shape<=0x2fu){//stairs/slabs
-        aabbC.y = -0.5*(shape>>4)+1.25;
-        aabbS.y=0.25;
-        aabbCount=2u;
-
-        vec3 samplePos=fract(swrt_hitpos.xyz);
-        vec3 postPos = samplePos+swrt_dir.xyz*swrt_dir.a;
-
-        vec2 halfwayChange = samplePos.xz + swrt_dir.xz*(minDepthTillChange(samplePos.xyz,swrt_dir.xyz)*0.5);
-        uint corners = 1u << (uint(halfwayChange.x<0.5)+2*uint(halfwayChange.y<0.5));
-        corners |= 1u << (uint(samplePos.x<0.5)+2*uint(samplePos.z<0.5));
-        corners |= 1u << (uint(postPos.x<0.5)+2*uint(postPos.z<0.5));
-
-        if(bool(shape&corners))
-            return true;
-    }else if (shape<=0x3fu){ //trapdoors
-        uint unsignedAxis = subcat>>1;
-        aabbS[unsignedAxis]=0.09375;
-        aabbC[unsignedAxis]=bool(shape&1u)?0.90625:0.09375;
-    }else if (shape<=0x4fu){ //layers
-        aabbC.y=subsize;
-        aabbS.y=subsize;
-    }else if (shape<=0x5fu){
-        aabbS.x=aabbS.z = subsize+subsize;
+    vec2 bestTc = vec2(0);
+    float bestDepth=0f;
+    bool hitAnything = false;
+    uint bestAxis=0u;
+    for(int i=0;i<4;i++){
+        if(AABBs.x==0u) break;
+        if(aabbHit(AABBs.x)){
+            if(maxd<bestDepth || !hitAnything){
+                hitAnything=true;
+                bestTc=swrt_tc;
+                bestAxis=swrt_tcAxis;
+                bestDepth=maxd;
+            }
+        }
+        AABBs.xyz = AABBs.yzw;
     }
-    if(aabbCount==0u)
-        return false;
+    swrt_tc=bestTc;
+    swrt_tcAxis=bestAxis;
+    return hitAnything;
+}
+#else
+bool rayHitsShapedBlock(){
+    uvec4 AABBs = getShapeAabbs(blockShape(swrt_voxel));
 
-    if(aabbHit(aabbC,aabbS))
+    for(int i=0;i<4;i++){
+        if(AABBs.x==0u) return false;
+        if(aabbHit(AABBs.x))
         return true;
-
+        AABBs.xyz = AABBs.yzw;
+    }
     return false;
 }
+#endif
 
 
 //TODO better coherence on this, do it in batches
@@ -125,10 +125,7 @@ bool anyHit(){
     uint shape = blockShape(swrt_voxel);
 
 #ifdef SWRT_SHAPED_BLOCKS
-    if(shape<1){
-        if(!blockIsCutout(swrt_voxel))
-            return shape==1;
-    }else if(!rayHitsShapedBlock())
+    if(!rayHitsShapedBlock())
         return false;
 
     #ifdef SWRT_CUTOUT_TRACE

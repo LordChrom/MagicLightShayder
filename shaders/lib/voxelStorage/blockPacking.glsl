@@ -71,7 +71,103 @@ uint blockLightAnimationType(uint blockID){
         :2u;
 }
 
+const float theConversionConstant = exp2(18);
+vec3 unpack5bitVec3(uint x){
+//    return vec3(uvec3(x>>10,x>>5,x)&0x1fu)/32f;
+
+    return uintBitsToFloat((uvec3(x>>10,x>>5,x)&0x1fu)+floatBitsToUint(theConversionConstant))-theConversionConstant;
+}
+uint pack5bitVec3(vec3 v){
+    uvec3 u = uvec3(clamp(v*32f+0.5,0f,31f));
+    return (u.x<<10)|(u.y<<5)|u.z;
+}
+
+uint packAabb(vec3 center, vec3 size){
+    return (pack5bitVec3(center)<<15) | pack5bitVec3(size);
+}
+
 #ifdef SETUP_PASS
+uvec4 getShapeAabbs(uint shape){
+    uvec4 ret = uvec4(0u);
+
+    uint subcat = shape&0xfu;
+    float subsize = float(subcat)*0.03125; //in half pixels
+
+    vec3 primaryBoxCenter = vec3(0.5);
+    vec3 primaryBoxSize = vec3(0.5);
+
+    if(shape==0u){
+        return ret;
+    }else if(shape==1u){
+    }else if(shape<=0x2fu){//stairs/slabs
+        primaryBoxCenter.y = -0.5*(shape>>4)+1.25;
+        primaryBoxSize.y=0.25;
+
+        uint numSegments = bitCount(subcat);
+        float centerY = 0.5*(shape>>4)-0.25;
+        vec3 secondPos = vec3(0.25,centerY,0.25);
+        vec3 secondSize = vec3(0.25,0.25,0.25);
+
+        //yes this is ugly and suboptimal but its only in setup so who cares
+        bool hasTwoBlock = false;
+        if((subcat&12u)==12u){
+            hasTwoBlock=true;
+            subcat-=12u;
+            secondSize.x+=0.25;
+            secondPos.x+=0.25;
+        }else if((subcat&3u)==3u){
+            hasTwoBlock=true;
+            subcat-=3u;
+            secondSize.x+=0.25;
+            secondPos.x+=0.25;
+            secondPos.z+=0.5;
+        }else if((subcat&5u)==5u){
+            hasTwoBlock=true;
+            subcat-=5u;
+            secondSize.z+=0.25;
+            secondPos.z+=0.25;
+            secondPos.x+=0.5;
+        }else if((subcat&10u)==10u){
+            hasTwoBlock=true;
+            subcat-=10u;
+            secondSize.z+=0.25;
+            secondPos.z+=0.25;
+        }
+
+        if(hasTwoBlock)
+            ret.y=packAabb(secondPos,secondSize);
+
+        if(bitCount(subcat)==1){
+            uint packedCorner = packAabb(vec3(
+                    bool(subcat&5u)?0.75:0.25,
+                    centerY,
+                    bool(subcat&3u)?0.75:0.25
+                ),
+                vec3(0.25)
+            );
+            if(hasTwoBlock)
+                ret.z=packedCorner;
+            else
+                ret.y=packedCorner;
+        }
+
+    }else if (shape<=0x3fu){ //trapdoors
+        uint unsignedAxis = subcat>>1;
+        primaryBoxSize[unsignedAxis]=0.09375;
+        primaryBoxCenter[unsignedAxis]=bool(shape&1u)?0.90625:0.09375;
+    }else if (shape<=0x4fu){ //layers
+        primaryBoxCenter.y=subsize;
+        primaryBoxSize.y=subsize;
+    }else if (shape<=0x5fu){
+        primaryBoxSize.x=primaryBoxSize.z = subsize+subsize;
+    }
+
+    ret.r=packAabb(primaryBoxCenter,primaryBoxSize);
+
+    return ret;
+
+}
+
 vec3 getLightIDColor(uint lightID){
     uint packedColor = 0u;
 
@@ -140,18 +236,26 @@ vec3 getLightIDColor(uint lightID){
 
 layout(std430, binding = 2) writeonly buffer ssbo2 {
     vec3[64] lightColors;
-//    uvec4[64] AABBs;
+    uvec4[64] AABBsets;
 };
 
 void setupLightID(uint lightID){
     lightColors[lightID] = getLightIDColor(lightID);
 }
 
-#else
+void setupShapeID(uint shape){
+    AABBsets[shape] = getShapeAabbs(shape);
+}
 
+#else
 layout(std430, binding = 2) readonly buffer ssbo2 {
     vec3[64] lightColors;
+    uvec4[64] AABBsets;
 };
+
+uvec4 getShapeAabbs(uint shape){
+    return AABBsets[shape];
+}
 
 //this is the version that other programs actually use
 vec3 getLightIDColor(uint lightID){
