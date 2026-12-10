@@ -140,6 +140,7 @@ vec3 getLightIDColor(uint lightID){
 
 layout(std430, binding = 2) writeonly buffer ssbo2 {
     vec3[64] lightColors;
+//    uvec4[64] AABBs;
 };
 
 void setupLightID(uint lightID){

@@ -17,42 +17,54 @@ vec4 swrt_hitpos = vec4(0); //a is depth
 vec4 swrt_dir = vec4(0);    //a is depth increment for next block
 uint swrt_translucency = 0u;
 uint swrt_voxel = 0u;
-float swrt_internalHitDepth = 0f;
 ivec3 swrt_ivoxpos = ivec3(0);
 
+vec2 swrt_tc = vec2(0);
+uint swrt_tcAxis = 0u;
 
+bool aabbHit(vec3 center, vec3 size){
+    vec3 offsetFromCenter = swrt_hitpos.xyz-vec3(swrt_ivoxpos)-center;
+    vec3 depthsToIntersect = -size/abs(swrt_dir.xyz) - offsetFromCenter/swrt_dir.xyz;
+
+    float maxd = max(max(depthsToIntersect.x,depthsToIntersect.y),depthsToIntersect.z);
+
+    vec3 intersectPos = (offsetFromCenter+swrt_dir.xyz*maxd)/size;
+    float margin = 1.0001;
+    if(abs(intersectPos.x)>margin || abs(intersectPos.y)>margin || abs(intersectPos.z)>margin){
+        return false;
+    }
+
+    swrt_tc=intersectPos.xy;
+    swrt_tcAxis = 2u;
+    if(maxd!=depthsToIntersect.z){
+        swrt_tc = (maxd==depthsToIntersect.x)? intersectPos.yz : intersectPos.zx;
+        swrt_tcAxis = (maxd==depthsToIntersect.x)?0u:1u;
+    }
+
+
+    return true;
+}
 
 #ifdef SWRT_TEXTURED
 uniform sampler2D blockAtlas;
 vec4 swrtTextureSample(){
-    vec3 samplePos=swrt_hitpos.xyz+ swrt_internalHitDepth*swrt_dir.xyz;
-
-    samplePos = fract(samplePos)-0.5f;
-    vec3 axDist = abs(samplePos);
-    uint axis = (axDist.x<max(axDist.y,axDist.z))? (axDist.z>axDist.y? 2u : 1u) : 0u;
-    axis = (axis<<1)+uint(samplePos[axis]>0);
-
-    if(swrt_internalHitDepth>0f){
-        uint shape = blockShape(swrt_voxel);
-        axis = (shape>>4)==3u ? (shape&0xfu)^1u : 3u;
-    }
+    uint axis = swrt_tcAxis;
+    axis = (axis<<1)+uint(swrt_dir[axis]<0);
 
     vec4 texData = imageLoad(texWorldVox,ivec3(swrt_ivoxpos.x,swrt_ivoxpos.y*6+axis,swrt_ivoxpos.z));
-
-    if(axis>1u)
-        samplePos = (axis>3u)? samplePos.zxy : samplePos.yzx;
 
     if(texData.xy==vec2(0))
         return vec4(0);
     texData.zw-=0.25;
 
+    vec2 tc = swrt_tc*0.5;
     if(texData.w>0.25){
         texData.w-=0.5;
-        samplePos.yz=samplePos.zy;
+        tc=tc.yx;
     }
 
-    samplePos.yz=clamp(samplePos.yz,-0.49,0.49);
-    texData.xy+=texData.zw*samplePos.yz;
+    tc=clamp(tc,-0.49,0.49);
+    texData.xy+=texData.zw*tc;
     return texelFetch(blockAtlas,ivec2(texData.xy*textureSize(blockAtlas,0)),0);
 }
 #endif
@@ -62,38 +74,25 @@ vec4 swrtTextureSample(){
 bool rayHitsShapedBlock(){
     uint shape = blockShape(swrt_voxel);
 
-    uint slabCheckAxis=2u;
-    float slabCheckDepth = 0f;
 
-    if(shape<=0x2fu){
-        slabCheckDepth=8f;
-        slabCheckAxis|=shape>>4;
-    }else if (shape<=0x3fu){
-        slabCheckAxis=shape&0xfu;
-        slabCheckDepth=3f;
-    }else if (shape<=0x4fu){
-        slabCheckDepth=shape&0xfu;
-    }
+    uint subcat = shape&0xfu;
+    float subsize = float(subcat)*0.03125; //in half pixels
 
-    vec3 samplePos=fract(swrt_hitpos.xyz);
-    vec3 postPos = samplePos+swrt_dir.xyz*swrt_dir.a;
+    vec3 aabbC = vec3(0.5);
+    vec3 aabbS = vec3(0.5);
+    uint aabbCount = 1u;
 
-    if(slabCheckDepth>0){
-        vec2 axisCoords = vec2(samplePos[slabCheckAxis>>1],postPos[slabCheckAxis>>1]);
-        if(bool(slabCheckAxis&1u))
-            axisCoords=1f-axisCoords;
-        slabCheckDepth*=0.0625;
-        if(min(axisCoords.x,axisCoords.y)<slabCheckDepth){
-            #ifdef SWRT_CUTOUT_TRACE
-            if(axisCoords.x>slabCheckDepth){
-                swrt_internalHitDepth = swrt_dir.a* abs(slabCheckDepth-axisCoords.x)/abs(axisCoords.y-axisCoords.x);
-            }
-            #endif
-            return true;
-        }
-    }
+    if(shape==0u){
+        aabbCount=0u;
+    }else if(shape==1u){
+    }else if(shape<=0x2fu){//stairs/slabs
+        aabbC.y = -0.5*(shape>>4)+1.25;
+        aabbS.y=0.25;
+        aabbCount=2u;
 
-    if(shape<=0x2fu){
+        vec3 samplePos=fract(swrt_hitpos.xyz);
+        vec3 postPos = samplePos+swrt_dir.xyz*swrt_dir.a;
+
         vec2 halfwayChange = samplePos.xz + swrt_dir.xz*(minDepthTillChange(samplePos.xyz,swrt_dir.xyz)*0.5);
         uint corners = 1u << (uint(halfwayChange.x<0.5)+2*uint(halfwayChange.y<0.5));
         corners |= 1u << (uint(samplePos.x<0.5)+2*uint(samplePos.z<0.5));
@@ -101,28 +100,21 @@ bool rayHitsShapedBlock(){
 
         if(bool(shape&corners))
             return true;
+    }else if (shape<=0x3fu){ //trapdoors
+        uint unsignedAxis = subcat>>1;
+        aabbS[unsignedAxis]=0.09375;
+        aabbC[unsignedAxis]=bool(shape&1u)?0.90625:0.09375;
+    }else if (shape<=0x4fu){ //layers
+        aabbC.y=subsize;
+        aabbS.y=subsize;
+    }else if (shape<=0x5fu){
+        aabbS.x=aabbS.z = subsize+subsize;
     }
+    if(aabbCount==0u)
+        return false;
 
-    if((shape>>4)==5u){
-        float poleSize = (shape&0xfu);
-        poleSize*=0.0625;
-
-        float m = (postPos.z-samplePos.z)/(postPos.x-samplePos.x);
-
-        //TODO this feels very inefficient but it works for now
-        vec2 poses = vec2(0.5-poleSize,0.5+poleSize)*m+(samplePos.z-m*samplePos.x);
-        poses = clamp(poses,min(postPos.z,samplePos.z),max(postPos.z,samplePos.z));
-        poses-=0.5;
-
-        if(poses.x*poses.y<0 || abs(poses.x)<poleSize|| abs(poses.y)<poleSize){
-            poses = vec2(0.5-poleSize,0.5+poleSize)/m+(samplePos.x-samplePos.z/m);
-            poses = clamp(poses,min(postPos.x,samplePos.x),max(postPos.x,samplePos.x));
-            poses-=0.5;
-
-            if(poses.x*poses.y<0 || abs(poses.x)<poleSize|| abs(poses.y)<poleSize)
-                return true;
-        }
-    }
+    if(aabbHit(aabbC,aabbS))
+        return true;
 
     return false;
 }
@@ -133,7 +125,7 @@ bool anyHit(){
     uint shape = blockShape(swrt_voxel);
 
 #ifdef SWRT_SHAPED_BLOCKS
-    if(shape<2){
+    if(shape<1){
         if(!blockIsCutout(swrt_voxel))
             return shape==1;
     }else if(!rayHitsShapedBlock())
@@ -171,7 +163,7 @@ float traceRay(vec3 worldPos, vec3 worldDirToLight){
         swrt_voxel = texelFetch(baseWorldVoxSampler,swrt_ivoxpos,0).x;
 
         swrt_dir.a=minDepthTillChange(swrt_hitpos.xyz,swrt_dir.xyz);
-        swrt_internalHitDepth = 0f;
+        swrt_tc = vec2(0);
 
         if(swrt_voxel>0){
             if(anyHit()){
