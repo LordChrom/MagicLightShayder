@@ -12,14 +12,13 @@ float minDepthTillChange(vec3 value, vec3 differential){
     return min(min(value.x,value.y),value.z);
 }
 
-const float nudge = 0.0009765625; //2^-10
-
 
 vec4 swrt_hitpos = vec4(0); //a is depth
 vec4 swrt_dir = vec4(0);    //a is depth increment for next block
 uint swrt_translucency = 0u;
 uint swrt_voxel = 0u;
 float swrt_internalHitDepth = 0f;
+ivec3 swrt_ivoxpos = ivec3(0);
 
 
 
@@ -38,7 +37,7 @@ vec4 swrtTextureSample(){
         axis = (shape>>4)==3u ? (shape&0xfu)^1u : 3u;
     }
 
-    vec4 texData = imageLoad(texWorldVox,ivec3(swrt_hitpos.x,int(swrt_hitpos.y)*6+axis,swrt_hitpos.z));
+    vec4 texData = imageLoad(texWorldVox,ivec3(swrt_ivoxpos.x,swrt_ivoxpos.y*6+axis,swrt_ivoxpos.z));
 
     if(axis>1u)
         samplePos = (axis>3u)? samplePos.zxy : samplePos.yzx;
@@ -87,7 +86,7 @@ bool rayHitsShapedBlock(){
         if(min(axisCoords.x,axisCoords.y)<slabCheckDepth){
             #ifdef SWRT_CUTOUT_TRACE
             if(axisCoords.x>slabCheckDepth){
-                swrt_internalHitDepth = swrt_dir.a* abs(slabCheckDepth-axisCoords.x)/abs(axisCoords.y-axisCoords.x)+nudge;
+                swrt_internalHitDepth = swrt_dir.a* abs(slabCheckDepth-axisCoords.x)/abs(axisCoords.y-axisCoords.x);
             }
             #endif
             return true;
@@ -95,7 +94,7 @@ bool rayHitsShapedBlock(){
     }
 
     if(shape<=0x2fu){
-        vec2 halfwayChange = samplePos.xz + swrt_dir.xz*(minDepthTillChange(samplePos.xyz,swrt_dir.xyz)*0.5+nudge);
+        vec2 halfwayChange = samplePos.xz + swrt_dir.xz*(minDepthTillChange(samplePos.xyz,swrt_dir.xyz)*0.5);
         uint corners = 1u << (uint(halfwayChange.x<0.5)+2*uint(halfwayChange.y<0.5));
         corners |= 1u << (uint(samplePos.x<0.5)+2*uint(samplePos.z<0.5));
         corners |= 1u << (uint(postPos.x<0.5)+2*uint(postPos.z<0.5));
@@ -158,19 +157,20 @@ uniform usampler3D baseWorldVoxSampler;
 
 float traceRay(vec3 worldPos, vec3 worldDirToLight){
     swrt_dir.xyz=normalize(worldDirToLight);
-    swrt_hitpos.xyz= worldPos + (VOXELIZATION_SIZE>>1);
+    swrt_hitpos.xyz= fract(worldPos/VOXELIZATION_SIZE +0.5)*VOXELIZATION_SIZE;
 
-    float maxTraceDepth = length(worldDirToLight)-minDepthTillChange(swrt_hitpos.xyz+worldDirToLight,-swrt_dir.xyz)-nudge;
+    const float maxPrecision = intBitsToFloat(floatBitsToInt(float(VOXELIZATION_SIZE))+1)-VOXELIZATION_SIZE;
+    float maxTraceDepth = length(worldDirToLight)-minDepthTillChange(swrt_hitpos.xyz+worldDirToLight,-swrt_dir.xyz);
+    maxTraceDepth-=1f/2048f;
 
     swrt_hitpos.a = 0f;
+    vec3 nudge3 = maxPrecision*sign(swrt_dir.xyz);
     int i=0;
-    for(i=0;i<=swrtMaxSteps && swrt_hitpos.a<maxTraceDepth;i++){
-        swrt_hitpos.xyz=fract(swrt_hitpos.xyz/VOXELIZATION_SIZE);
-        swrt_voxel = texture(baseWorldVoxSampler,swrt_hitpos.xyz).x;
-        swrt_hitpos.xyz*=VOXELIZATION_SIZE;
+    for(i=0;i<swrtMaxSteps && swrt_hitpos.a<maxTraceDepth;i++){
+        swrt_ivoxpos = ivec3(swrt_hitpos.xyz);
+        swrt_voxel = texelFetch(baseWorldVoxSampler,swrt_ivoxpos,0).x;
 
         swrt_dir.a=minDepthTillChange(swrt_hitpos.xyz,swrt_dir.xyz);
-
         swrt_internalHitDepth = 0f;
 
         if(swrt_voxel>0){
@@ -182,12 +182,10 @@ float traceRay(vec3 worldPos, vec3 worldDirToLight){
                 #endif
             }
         }
-        swrt_hitpos+=vec4(swrt_dir.a*swrt_dir.xyz,swrt_dir.a);
 
-        //this biases to the next float in the direction of the sign of swrt_dir. DM me about if if you wanna know more
-        swrt_hitpos.xyz=intBitsToFloat(floatBitsToInt(swrt_hitpos.xyz+1f)+((floatBitsToInt(swrt_dir.xyz)>>31)|1))-1f;
+        swrt_hitpos+= vec4(swrt_dir.a*swrt_dir.xyz,swrt_dir.a);
+        swrt_hitpos.xyz=mod(swrt_hitpos.xyz+nudge3,VOXELIZATION_SIZE);
     }
-
 
     if(swrt_hitpos.a>=maxTraceDepth || i>=swrtMaxSteps)
         return -1;
