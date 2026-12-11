@@ -27,7 +27,8 @@ bool aabbHit(uint packedAABB){
     vec3 center = unpack5bitVec3(packedAABB>>15);
     vec3 size = unpack5bitVec3(packedAABB);
 
-    vec3 offsetFromCenter = swrt_hitpos.xyz-vec3(swrt_ivoxpos)-center;
+    //the unpack function does some float bit abuse, and precise apparently needs to be *here* and not there to fix it
+    precise vec3 offsetFromCenter = swrt_hitpos.xyz-vec3(swrt_ivoxpos)-center;
     vec3 depthsToIntersect = -size/abs(swrt_dir.xyz) - offsetFromCenter/swrt_dir.xyz;
 
     maxd = max(max(depthsToIntersect.x,depthsToIntersect.y),depthsToIntersect.z);
