@@ -194,6 +194,7 @@ Packing
 - make voxel map a lower bit size
 - halftones
 - sky stuff & clouds
+- POM mip levels
 
 ### Potential additions
 - more efficient memory scaling for advanced voxel system

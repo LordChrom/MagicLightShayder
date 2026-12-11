@@ -186,6 +186,7 @@ flat in uint materialID;
 #endif
 #include "/lib/voxelStorage/blockPacking.glsl"
 #endif
+uniform int frameCounter;
 
 const uint normPackScale = 0x7fff;
 
@@ -265,7 +266,11 @@ void main()
 #elif defined LOD_MOD_SHADER
     color *= voxycolor;
 #elif defined TEXTURED
+    #ifdef POM
+    color *=  textureGrad(gtexture, newTexcoord,vec2(0),vec2(0));
+    #else
     color *= texture(gtexture, newTexcoord);
+    #endif
 #endif
 
 #ifdef ENTITY
