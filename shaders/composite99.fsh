@@ -113,6 +113,8 @@ void main() {
     outColor = vec3(bayer128(texpos));
 #elif DEBUG_SPECIAL_VIEW == 102
     outColor = vec3((texpos.x^texpos.y)&4,(texpos.x^texpos.y)&2,(texpos.x^texpos.y)&1);
+#elif DEBUG_SPECIAL_VIEW == 104 || DEBUG_SPECIAL_VIEW == 106
+    outColor=texture(colortex1,texcoord).rgb;
 #elif DEBUG_SPECIAL_VIEW == 107
     worldDir/=max(max(abs(worldDir.x),abs(worldDir.y)),abs(worldDir.z));
     worldDir*=VOXELSIZE_HALF-4;

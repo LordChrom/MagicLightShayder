@@ -14,7 +14,6 @@ const float pomDepth = 0.25*POM_DEPTH_STRENGTH;
     #define POM_ROUNDED_EDGES
 #endif
 
-bool shouldWrap = false;
 #ifdef POM_NORMALS
 ivec2 pomEdgeDif=ivec2(0);
 #else
@@ -26,7 +25,7 @@ ivec2 pomEdgeDif=ivec2(0);
 vec3 pomNormal=vec3(0,0,1);
 #endif
 
-void pomEdge(inout vec2 tc, float rayDepth){
+void pomEdge(inout vec2 tc, bool shouldWrap){
     #ifdef POM_DISCARD
     if(tc.x<0 || tc.y<0 || tc.x>=texsize.x || tc.y>=texsize.y)
     discard;
@@ -37,74 +36,56 @@ void pomEdge(inout vec2 tc, float rayDepth){
         tc= clamp(tc,vec2(0),texsize-1e-5);
 }
 
-#define POM_PERFECT_EDGES
-
-vec2 doPixPom(vec2 initialTc){
-    float tiny = exp2(-22)*max(texsize.x,texsize.y);
-    vec2 tc = initialTc;
+vec2 doPixPom(vec2 tc){
+    vec2 nudge2 = texsize;
+    nudge2 = intBitsToFloat(floatBitsToInt(nudge2)+1)-nudge2;
+    nudge2 = intBitsToFloat(floatBitsToInt(nudge2)^(floatBitsToInt(differential)&0x80000000));
+    tc+=nudge2;
+    ivec2 lastTexpos = ivec2(tc);
 
     for(int i = 0; i<pomSamplesPix; i++){
-        #if defined POM_PERFECT_EDGES || defined POM_NORMALS
-        vec2 lastTc = tc;
-        if(i==0)
-            lastTc +=differential*rayDepth;
-        #endif
-
-        rayDepth+=tiny;
-        tc =initialTc+differential*rayDepth;
-
         ivec2 texpos = ivec2(tc);
-        #ifdef POM_PERFECT_EDGES
 
-        float pixDif = length(ivec2(lastTc)-texpos);
-        if(pixDif>1 && pixDif<10){
-            tc.x=(15*tc.x+lastTc.x)/16.0;
-            rayDepth = (tc.x-initialTc.x)/differential.x;
-        }
-        #endif
-
-        vec2 prePomTc = tc;
-        pomEdge(tc,rayDepth);
-        lastTc-=tc-prePomTc;
-        float texdepth = float(1.0-texelFetch(normals,baseTexpos+ivec2(tc),0).a)*pomDepth;
-        shouldWrap=texdepth>=pomDepth*POM_WRAP_THRESHOLD;
+        float texdepth = 1f-texelFetch(normals,baseTexpos+texpos,0).a;
+        vec2 depthTillPxEdge = (1-fract(tc*sign(differential)))/abs(differential);
+        float step = min(depthTillPxEdge.x,depthTillPxEdge.y);
 
         #ifdef POM_NORMALS
-        if(rayDepth>texdepth+tiny){
-            pomEdgeDif = ivec2(tc)-ivec2(lastTc);
+        if(rayDepth>texdepth){
+            pomEdgeDif = lastTexpos-texpos;
             break;
         }
+        lastTexpos = texpos;
         #endif
 
-        vec2 depthTillPxEdge = (1-fract(tc*sign(differential)))/abs(differential);
-        rayDepth+=min(depthTillPxEdge.x,depthTillPxEdge.y);
-        if(rayDepth> texdepth){
+        rayDepth+=step;
+        if(rayDepth>=texdepth)
             break;
-        }
 
+        tc+=step*differential+nudge2;
+        pomEdge(tc,texdepth>=POM_WRAP_THRESHOLD);
     }
     return tc;
 }
-vec2 doSparsePom(vec2 initialTc){
-    vec2 tc;
+
+vec2 doSparsePom(vec2 tc){
     for(int i = 0; i<pomSamplesSparse; i++){
-        rayDepth = i*(pomDepth/pomSamplesSparse);
-        tc =initialTc+differential*rayDepth;
-        #if POM_MODE==2
-        vec2 c = clamp(tc,vec2(0),texsize);
-        if(c!=tc){
-            tc=c;
-            break;
-        }
-        #else
-        pomEdge(tc,rayDepth);
-        #endif
-        float depth = float(1.0-texelFetch(normals,(baseTexpos+ivec2(tc)),0).a)*pomDepth;
-        shouldWrap=depth>=pomDepth*POM_WRAP_THRESHOLD;
+        float depth = 1f-texelFetch(normals,(baseTexpos+ivec2(tc)),0).a;
 
         if(rayDepth+1e-4>=depth){
             break;
         }
+
+        tc += differential/pomSamplesSparse;
+        #if POM_MODE==2
+        vec2 c = clamp(tc,vec2(0),texsize);
+        if(tc.x<0||tc.y<0||tc.x>=texsize.x||tc.y>=texsize.y){
+            break;
+        }
+        #else
+        pomEdge(tc,depth>=POM_WRAP_THRESHOLD);
+        #endif
+        rayDepth += 1f/pomSamplesSparse;
     }
     return tc;
 }
@@ -123,14 +104,15 @@ vec2 doPom(vec2 tc){
     doSparsePom(initialTc);
     float maxDepthDif = ((pomSamplesPix-2)/(ceil(abs(differential.x))+ceil(abs(differential.y))));
     rayDepth=max(0,rayDepth-maxDepthDif);
+    ret = initialTc+differential*rayDepth;
 
-    ret= doPixPom(initialTc);
+    ret= doPixPom(ret);
     #endif
 
     ivec2 retTexpos = ivec2(ret)+baseTexpos;
 
     #if (defined POM_WRITE_DEPTH) || (defined POM_ROUNDED_EDGES)
-    float texDepth = float(1.0-texelFetch(normals,retTexpos,0).a)*pomDepth;
+    float texDepth = 1.0-texelFetch(normals,retTexpos,0).a;
     #endif
 
     #ifdef POM_ROUNDED_EDGES
@@ -138,25 +120,34 @@ vec2 doPom(vec2 tc){
     float texMaxSize = max(texsize.x,texsize.y);
     if(pomEdgeDif.xy!=ivec2(0)){
         pomNormal.xy=(fract(ret)-0.5)*2;
-        pomNormal.z=max((1-(rayDepth-texDepth)*2*texMaxSize),0);
+        pomNormal.z=max((1-((rayDepth-texDepth)*2*pomDepth)*texMaxSize),0);
     }else{
         pomNormal.xy=(fract(initialTc+differential*texDepth)-0.5)*2;
         float m = max(abs(pomNormal.x),abs(pomNormal.y));
         pomNormal.z=1;
     }
 
-    float pomRoundingRatio = min((float(POM_ROUNDING_RAD)/50.0)*texMaxSize,1.0);
+    float pomNeighborX = texelFetch(normals,ivec2(retTexpos.x+(pomNormal.x>0?1:-1),retTexpos.y),0).a;
+    float pomNeighborY = texelFetch(normals,ivec2(retTexpos.x,retTexpos.y+(pomNormal.y>0?1:-1)),0).a;
 
+    float pomRoundingRatio = min((float(POM_ROUNDING_RAD)/50.0)*texMaxSize,1.0);
     pomNormal=sign(pomNormal)*max(abs(pomNormal)-(1-(pomRoundingRatio)),0)/pomRoundingRatio;
 
-    #if 1
-    if(float(1.0-texelFetch(normals,ivec2(retTexpos.x+int(sign(pomNormal.x)),retTexpos.y),0).a)*pomDepth<=texDepth)
+
+
+    pomNeighborX=1f-pomNeighborX;
+    pomNeighborY=1f-pomNeighborY;
+
+    if(pomNeighborX<=texDepth)
         pomNormal.x=0;
-
-    if(float(1.0-texelFetch(normals,ivec2(retTexpos.x,retTexpos.y+int(sign(pomNormal.y))),0).a)*pomDepth<=texDepth)
+    if(pomNeighborY<=texDepth)
         pomNormal.y=0;
-    #endif
 
+    const float depthEdgeSize = 0.0015/(pomDepth*POM_ROUNDING_RAD);
+    if(abs(pomNormal.x*pomNormal.y)>0 && pomNormal.z<1){
+        float mixRate = clamp(((min(pomNeighborX,pomNeighborY)-rayDepth)+depthEdgeSize)/depthEdgeSize,0f,1f);
+        pomNormal.xy=mix(vec2(pomEdgeDif),pomNormal.xy,mixRate);
+    }
     #endif
 
     #ifdef POM_WRITE_DEPTH

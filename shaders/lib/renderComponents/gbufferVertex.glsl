@@ -178,7 +178,7 @@ void main() {
     ivec2 baseTexpos = ivec2(atlasSize*(mc_midTexCoord-abs(mc_midTexCoord-texcoord)));
     packedBaseTexpos = (baseTexpos.x<<16)|(baseTexpos.y&0xffff);
 
-    differential=-texsize*texHitVec.xy/texHitVec.z;
+    differential=-texsize*texHitVec.xy*((0.25*POM_DEPTH_STRENGTH)/texHitVec.z);
     if(length(vertPos)>POM_DISTANCE)
         differential=vec2(0);
 

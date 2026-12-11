@@ -244,7 +244,7 @@ void main()
         }
         #ifdef POM_WRITE_DEPTH
         float linearDepth = depthToLinear(gl_FragCoord.z);
-        rayDepth = length(vec3(differential/texsize,1))*rayDepth;
+        rayDepth = length(vec3(differential*texsize,1))*rayDepth;
         linearDepth+=rayDepth;
         gl_FragDepth=depthToBuf(linearDepth);
         #endif
@@ -285,20 +285,16 @@ void main()
 
 #ifdef VERTEX_NORMALS
     #if (defined TEXTURED) && (MATERIALS_TYPE == 1)
-    vec4 pbrNormalSample = texture(normals,newTexcoord);
-
-    pbrNormalSample.xy = (pbrNormalSample.xy-0.5)*2;
-
-    normalOut.xyz = normalize(vec3(PBR_NORMALS_STRENGTH*pbrNormalSample.xy,sqrt(1.0 - dot(pbrNormalSample.xy, pbrNormalSample.xy))));
 
     #ifdef POM_NORMALS
     const float pomDistFalloffMult = 4;
-    pomNormal=normalize(mix(vec3(0,0,1),pomNormal+vec3(0,0,0.1),clamp(pomDistFalloffMult/(max(1e-4,worldLength)),0,1)));
-
-    float texNormalWeight = max(1e-6,pomNormal.z);
-
-    normalOut.xyz = normalize(pomNormal+texNormalWeight*normalOut.xyz);
+    normalOut.xyz=mix(vec3(0,0,1),pomNormal+vec3(0,0,0.1),clamp(pomDistFalloffMult/(max(1e-4,worldLength)),0,1));
+    #else
+    vec4 pbrNormalSample = texture(normals,newTexcoord);
+    pbrNormalSample.xy = (pbrNormalSample.xy-0.5)*2;
+    normalOut.xyz = vec3(PBR_NORMALS_STRENGTH*pbrNormalSample.xy,sqrt(1.0 - dot(pbrNormalSample.xy, pbrNormalSample.xy)));
     #endif
+
     normalOut.xyz = normalize( mat3(tangent.xyz,normalize(cross(tangent.xyz,normal)*tangent.w),normal) * normalOut.xyz );
 
     #ifdef POM
